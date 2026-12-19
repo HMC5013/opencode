@@ -59,6 +59,16 @@ def hardware_stats():
             ms = MS(); ms.dwLength = ctypes.sizeof(MS)
             ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms))
             out["mem_used_pct"] = int(ms.dwMemoryLoad)
+            class FT(ctypes.Structure):
+                _fields_ = [("lo", ctypes.c_ulong), ("hi", ctypes.c_ulong)]
+            idle, kern, user = FT(), FT(), FT()
+            ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user))
+            val = lambda f: (f.hi << 32) | f.lo
+            now = (val(idle), val(kern) + val(user))
+            prev = LAST_MODEL.get("cpu_prev")
+            LAST_MODEL["cpu_prev"] = now
+            if prev and now[1] > prev[1]:
+                out["cpu_pct"] = max(0, min(100, int(100 * (1 - (now[0]-prev[0])/(now[1]-prev[1])))))
             out["mem_avail_gb"] = round(ms.ullAvailPhys / 1e9, 1)
         except Exception:
             pass
@@ -140,6 +150,13 @@ def last_user_text(messages):
 def sanitize_thinking(payload, model):
     """Drop thinking controls for models that reject them (coder / VL)."""
     if model not in NO_THINK_MODELS:
+        # Low/minimal effort means: answer directly, no long thinking phase.
+        effort = str(payload.get("reasoning_effort", "")).lower()
+        if effort in ("low", "minimal", "none"):
+            payload.pop("reasoning_effort", None)
+            payload["think"] = False
+            if isinstance(payload.get("extra_body"), dict):
+                payload["extra_body"]["think"] = False
         return payload
     for field in THINK_FIELDS:
         payload.pop(field, None)

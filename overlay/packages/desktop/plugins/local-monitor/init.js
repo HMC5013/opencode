@@ -37,6 +37,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (stats.vram_used_gb != null) {
             parts.push("显存 " + stats.vram_used_gb + "/" + stats.vram_total_gb + "G");
         }
+        if (stats.cpu_pct != null) parts.push("CPU " + stats.cpu_pct + "%");
         if (stats.gpu_util != null) parts.push("GPU " + stats.gpu_util + "%");
         if (stats.gpu_temp != null) parts.push(stats.gpu_temp + "°C");
         if (stats.mem_used_pct != null) parts.push("内存 " + stats.mem_used_pct + "%");

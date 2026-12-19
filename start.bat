@@ -1,12 +1,20 @@
 @echo off
-chcp 65001 >nul
-rem 启动粘性路由（后台无窗口），再启动 OpenCode
+rem OpenCode local custom launcher: skip router if already running
+curl.exe -sf -m 2 http://127.0.0.1:11435/stats >nul 2>nul
+if %errorlevel%==0 goto launch
+echo Starting local router...
 start "" pythonw "%~dp0router.py"
-timeout /t 1 >nul
-where opencode >nul 2>nul
-if %errorlevel%==0 (
-  opencode %*
-) else (
-  echo 未找到 opencode 命令。请先安装 OpenCode，或从桌面端图标启动（路由已在后台运行）。
-  pause
+timeout /t 2 >nul
+curl.exe -sf -m 2 http://127.0.0.1:11435/stats >nul 2>nul
+if %errorlevel%==0 goto launch
+echo Router not responding. Old Qwen router may hold port 11435.
+echo Run: taskkill /IM pythonw.exe /F  then double-click this file again.
+pause
+exit /b 1
+:launch
+if exist "%~dp0opencode-desktop.exe" (
+  start "" "%~dp0opencode-desktop.exe"
+  exit /b 0
 )
+echo opencode-desktop.exe not found in this folder.
+pause
