@@ -1,0 +1,7 @@
+#:schema ../plugin.schema.json
+id = "local-monitor"
+name = "Local Monitor"
+version = "1.0.0"
+contract = "1.5"
+description = "本地模型状态栏：驻留模型、显存、GPU 利用率与温度（数据来自本地路由 127.0.0.1:11435/stats）"
+entry = "init.js"
