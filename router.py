@@ -11,7 +11,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 OLLAMA = "http://127.0.0.1:11434"
 LLAMA_CPP = os.environ.get("LLAMA_CPP_URL", "http://127.0.0.1:8080")
-LLAMA_MODELS = {"qwen3:8b"}  # daily model served by llama.cpp when available
+LLAMA_MODELS = set(MODELS) - {"auto"}  # all models via llama.cpp when available
+LLAMA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "llamacpp")
+_llama_proc = {"proc": None, "model": None}
+_llama_lock = threading.Lock()
 _llama_cache = {"ok": False, "at": 0}
 MODELS = {"auto": None, "qwen3:8b": "qwen3:8b", "qwen3-vl:4b": "qwen3-vl:4b",
           "qwen2.5-coder:7b": "qwen2.5-coder:7b", "deepseek-r1:8b": "deepseek-r1:8b"}
@@ -89,17 +92,64 @@ def llama_cpp_ok():
     _llama_cache.update(ok=ok, at=now)
     return ok
 
+def ensure_llama_model(model):
+    """Start llama-server for model, stopping previous one (single GPU residency)."""
+    cfg_path = os.path.join(LLAMA_DIR, "models.json")
+    exe = os.path.join(LLAMA_DIR, "llama-server.exe")
+    if not (os.path.exists(cfg_path) and os.path.exists(exe)):
+        return llama_cpp_ok()
+    try:
+        cfg = json.load(open(cfg_path, encoding="utf-8"))
+    except Exception:
+        return False
+    entry = cfg.get(model)
+    if not entry:
+        return False
+    with _llama_lock:
+        if _llama_proc["model"] == model and llama_cpp_ok():
+            return True
+        proc = _llama_proc["proc"]
+        if proc and proc.poll() is None:
+            proc.terminate()
+            try: proc.wait(timeout=10)
+            except Exception: proc.kill()
+        args = [exe, "-m", os.path.join(LLAMA_DIR, entry["file"]),
+                "--alias", model, "--host", "127.0.0.1", "--port", "8080",
+                "-ngl", "99", "-c", str(entry.get("ctx", 12288)), "-fa", "on",
+                "--cache-type-k", "q4_0", "--cache-type-v", "q4_0", "--parallel", "1"]
+        if entry.get("mmproj"):
+            args += ["--mmproj", os.path.join(LLAMA_DIR, entry["mmproj"])]
+        flags = 0x08000000 if os.name == "nt" else 0
+        _llama_proc["proc"] = subprocess.Popen(args, creationflags=flags,
+                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _llama_proc["model"] = model
+        _llama_cache["at"] = 0
+        for _ in range(60):
+            if llama_cpp_ok():
+                return True
+            _llama_cache["at"] = 0
+            time.sleep(1)
+        return False
+
 def backend_for(model):
-    if model in LLAMA_MODELS and llama_cpp_ok():
+    if model in LLAMA_MODELS and ensure_llama_model(model):
         return LLAMA_CPP, "llama.cpp"
     return OLLAMA, "ollama"
 
 def installed():
+    have = set()
+    cfg_path = os.path.join(LLAMA_DIR, "models.json")
+    if os.path.exists(cfg_path):
+        try:
+            have |= set(json.load(open(cfg_path, encoding="utf-8")).keys())
+        except Exception:
+            pass
     try:
         with urllib.request.urlopen(OLLAMA + "/api/tags", timeout=3) as r:
-            return {m["name"] for m in json.loads(r.read()).get("models", [])}
+            have |= {m["name"] for m in json.loads(r.read()).get("models", [])}
     except Exception:
-        return set()
+        pass
+    return have
 
 def pick(text, have):
     t = text.lower()

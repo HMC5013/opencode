@@ -1,27 +1,43 @@
 #!/usr/bin/env python3
-"""Find qwen3:8b GGUF inside Ollama storage and link it as llamacpp/model.gguf."""
+"""Link all four Ollama GGUF models into llamacpp/ and write models.json.
+Run BEFORE uninstalling Ollama. After this, Ollama is no longer needed."""
 import json, os, shutil, sys
 home = os.path.expanduser("~")
-manifest = os.path.join(home, ".ollama", "models", "manifests", "registry.ollama.ai", "library", "qwen3", "8b")
-if not os.path.exists(manifest):
-    sys.exit("Ollama manifest not found: " + manifest)
-data = json.load(open(manifest, encoding="utf-8"))
-digest = None
-for layer in data.get("layers", []):
-    if "model" in layer.get("mediaType", ""):
-        digest = layer["digest"].replace(":", "-")
-if not digest:
-    sys.exit("Model layer not found in manifest")
-blob = os.path.join(home, ".ollama", "models", "blobs", digest)
+base = os.path.join(home, ".ollama", "models")
 dest_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "llamacpp")
 os.makedirs(dest_dir, exist_ok=True)
-dest = os.path.join(dest_dir, "model.gguf")
-if os.path.exists(dest):
-    os.remove(dest)
-try:
-    os.link(blob, dest)
-    print("Hard-linked GGUF ->", dest)
-except OSError:
-    shutil.copy2(blob, dest)
-    print("Copied GGUF ->", dest)
-print("Next: put llama-server.exe + cudart DLLs into", dest_dir, "then run start-llama.bat")
+WANT = {
+    "qwen3:8b": ("qwen3", "8b", 12288),
+    "qwen3-vl:4b": ("qwen3-vl", "4b", 8192),
+    "qwen2.5-coder:7b": ("qwen2.5-coder", "7b", 16384),
+    "deepseek-r1:8b": ("deepseek-r1", "8b", 12288),
+}
+cfg = {}
+for name, (repo, tag, ctx) in WANT.items():
+    manifest = os.path.join(base, "manifests", "registry.ollama.ai", "library", repo, tag)
+    if not os.path.exists(manifest):
+        print("SKIP (not in Ollama):", name); continue
+    data = json.load(open(manifest, encoding="utf-8"))
+    entry = {"ctx": ctx}
+    for layer in data.get("layers", []):
+        mt = layer.get("mediaType", "")
+        digest = layer["digest"].replace(":", "-")
+        blob = os.path.join(base, "blobs", digest)
+        if "model" in mt:
+            dest = os.path.join(dest_dir, name.replace(":", "-") + ".gguf")
+            if os.path.exists(dest): os.remove(dest)
+            try: os.link(blob, dest)
+            except OSError: shutil.copy2(blob, dest)
+            entry["file"] = os.path.basename(dest)
+        elif "projector" in mt:
+            dest = os.path.join(dest_dir, name.replace(":", "-") + "-mmproj.gguf")
+            if os.path.exists(dest): os.remove(dest)
+            try: os.link(blob, dest)
+            except OSError: shutil.copy2(blob, dest)
+            entry["mmproj"] = os.path.basename(dest)
+    if "file" in entry:
+        cfg[name] = entry
+        print("OK", name, entry)
+json.dump(cfg, open(os.path.join(dest_dir, "models.json"), "w", encoding="utf-8"), indent=2)
+print("Wrote models.json with", len(cfg), "models ->", dest_dir)
+print("Put llama-server.exe + cudart DLLs into", dest_dir, "then restart router.")
