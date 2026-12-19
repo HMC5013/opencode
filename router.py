@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 OLLAMA = "http://127.0.0.1:11434"
 LLAMA_CPP = os.environ.get("LLAMA_CPP_URL", "http://127.0.0.1:8080")
-LLAMA_MODELS = set(MODELS) - {"auto"}  # all models via llama.cpp when available
+LLAMA_MODELS = {"qwen3:8b", "qwen3-vl:4b", "qwen2.5-coder:7b", "deepseek-r1:8b"}  # all models via llama.cpp when available
 LLAMA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "llamacpp")
 _llama_proc = {"proc": None, "model": None}
 _llama_lock = threading.Lock()
@@ -106,7 +106,8 @@ def ensure_llama_model(model):
     if not entry:
         return False
     with _llama_lock:
-        if _llama_proc["model"] == model and llama_cpp_ok():
+        if llama_cpp_ok() and _llama_proc["model"] in (model, None):
+            _llama_proc["model"] = model
             return True
         proc = _llama_proc["proc"]
         if proc and proc.poll() is None:
@@ -115,7 +116,7 @@ def ensure_llama_model(model):
             except Exception: proc.kill()
         args = [exe, "-m", os.path.join(LLAMA_DIR, entry["file"]),
                 "--alias", model, "--host", "127.0.0.1", "--port", "8080",
-                "-ngl", "99", "-c", str(entry.get("ctx", 12288)), "-fa", "on",
+                "-ngl", str(entry.get("ngl", 99)), "-c", str(entry.get("ctx", 12288)), "-fa", "on",
                 "--cache-type-k", "q4_0", "--cache-type-v", "q4_0", "--parallel", "1"]
         if entry.get("mmproj"):
             args += ["--mmproj", os.path.join(LLAMA_DIR, entry["mmproj"])]
@@ -323,11 +324,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers(); self.wfile.write(body); return
+        except Exception as e:
+            body = json.dumps({"error": {"message": "backend unavailable: " + str(e)}}).encode()
+            self.send_response(502)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
         self.send_response(200)
         self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json"))
         self.end_headers()
         while True:
-            chunk = resp.read(8192)
+            chunk = resp.read1(1024) if hasattr(resp, "read1") else resp.read(1024)
             if not chunk:
                 break
             self.wfile.write(chunk); self.wfile.flush()
