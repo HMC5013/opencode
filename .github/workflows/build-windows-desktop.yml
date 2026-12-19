@@ -1,0 +1,33 @@
+name: Build Windows Desktop
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply local-monitor overlay
+        shell: pwsh
+        run: |
+          if (Test-Path overlay) { Copy-Item -Recurse -Force overlay/* . }
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build desktop (release-quick)
+        shell: pwsh
+        working-directory: packages/desktop
+        run: cargo build -p opencode-desktop --profile release-quick
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item packages/desktop/target/release-quick/opencode-desktop.exe dist/
+          foreach ($f in @("router.py","setup.py","start.bat","README.md")) {
+            if (Test-Path $f) { Copy-Item $f dist/ }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenCode-Desktop-Custom-Windows
+          path: dist
