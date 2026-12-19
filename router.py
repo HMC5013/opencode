@@ -10,6 +10,9 @@ import hashlib, json, os, subprocess, threading, time, urllib.request, urllib.er
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 OLLAMA = "http://127.0.0.1:11434"
+LLAMA_CPP = os.environ.get("LLAMA_CPP_URL", "http://127.0.0.1:8080")
+LLAMA_MODELS = {"qwen3:8b"}  # daily model served by llama.cpp when available
+_llama_cache = {"ok": False, "at": 0}
 MODELS = {"auto": None, "qwen3:8b": "qwen3:8b", "qwen3-vl:4b": "qwen3-vl:4b",
           "qwen2.5-coder:7b": "qwen2.5-coder:7b", "deepseek-r1:8b": "deepseek-r1:8b"}
 CODE_KW = ["代码", "编程", "函数", "bug", "报错", "python", "javascript", "typescript",
@@ -27,7 +30,7 @@ LAST_MODEL = {"model": None, "switches": 0}
 
 def hardware_stats():
     """CPU/内存/RTX 显存与驻留模型，供桌面端状态栏插件读取（GET /stats）。"""
-    out = {"model": LAST_MODEL["model"], "switches": LAST_MODEL["switches"]}
+    out = {"model": LAST_MODEL["model"], "switches": LAST_MODEL["switches"], "backend": LAST_MODEL.get("backend", "ollama")}
     try:
         with urllib.request.urlopen(OLLAMA + "/api/ps", timeout=3) as r:
             models = json.loads(r.read()).get("models", [])
@@ -73,6 +76,23 @@ def hardware_stats():
         except Exception:
             pass
     return out
+
+def llama_cpp_ok():
+    now = time.time()
+    if now - _llama_cache["at"] < 10:
+        return _llama_cache["ok"]
+    try:
+        with urllib.request.urlopen(LLAMA_CPP + "/health", timeout=2) as r:
+            ok = r.status == 200
+    except Exception:
+        ok = False
+    _llama_cache.update(ok=ok, at=now)
+    return ok
+
+def backend_for(model):
+    if model in LLAMA_MODELS and llama_cpp_ok():
+        return LLAMA_CPP, "llama.cpp"
+    return OLLAMA, "ollama"
 
 def installed():
     try:
@@ -155,6 +175,12 @@ def sanitize_thinking(payload, model):
         if effort in ("low", "minimal", "none"):
             payload.pop("reasoning_effort", None)
             payload["think"] = False
+            # Ollama OpenAI endpoint ignores think; qwen3 soft switch works.
+            for m in reversed(payload.get("messages", [])):
+                if m.get("role") == "user" and isinstance(m.get("content"), str):
+                    if "/no_think" not in m["content"]:
+                        m["content"] += " /no_think"
+                    break
             if isinstance(payload.get("extra_body"), dict):
                 payload["extra_body"]["think"] = False
         return payload
@@ -226,15 +252,17 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     model = "qwen3-vl:4b"
                     payload["model"] = model
-                    return self.forward(sanitize_thinking(payload, model))
+                    return self.forward(sanitize_thinking(payload, model), model)
             model = sticky_pick(messages, have)
         payload["model"] = model
         if LAST_MODEL["model"] and LAST_MODEL["model"] != model:
             LAST_MODEL["switches"] += 1
         LAST_MODEL["model"] = model
-        self.forward(sanitize_thinking(payload, model))
-    def forward(self, payload):
-        r = urllib.request.Request(OLLAMA + "/v1/chat/completions",
+        self.forward(sanitize_thinking(payload, model), model)
+    def forward(self, payload, model=None):
+        base, backend = backend_for(model or payload.get("model"))
+        LAST_MODEL["backend"] = backend
+        r = urllib.request.Request(base + "/v1/chat/completions",
             data=json.dumps(payload).encode(),
             headers={"Content-Type": "application/json"})
         try:
